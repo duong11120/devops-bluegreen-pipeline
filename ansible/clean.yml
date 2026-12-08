@@ -1,0 +1,20 @@
+- hosts: all
+  become: true
+  vars:
+    app_dir: /opt/devops-app
+  tasks:
+    - name: Check for compose file
+      stat:
+        path: "{{ app_dir }}/docker-compose.yml"
+      register: compose
+
+    - name: Stop stack, remove volumes and images
+      command: docker compose down -v --rmi all
+      args:
+        chdir: "{{ app_dir }}"
+      when: compose.stat.exists
+
+    - name: Remove app directory
+      file:
+        path: "{{ app_dir }}"
+        state: absent

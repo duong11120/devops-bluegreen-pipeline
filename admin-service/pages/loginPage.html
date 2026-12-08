@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+<title> Admin Login </title>
+</head>
+
+<body>
+  <h1>Admin Panel</h1>
+
+  <form id="login">
+    <label for="username">Username</label>
+    <input id="username" name="username" autocomplete="username" required>
+
+    <label for="password">Password</label>
+    <input id="password" name="password" type="password"
+           autocomplete="current-password" required>
+
+    <button id="login" type="submit">Login</button>
+  </form>
+  <p id="loginMessage"></p>
+  <script src="/admin/app.js" defer></script>
+</body>

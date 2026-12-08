@@ -1,0 +1,120 @@
+# deploy-green stage:
+#   ansible-playbook -i "$VM_HOST," -u "$VM_USER" ansible/deploy.yml -e "image_tag=$IMAGE_TAG"
+#
+# 1. converge the infrastructure (gateway, external Postgres, cAdvisor, cron)
+# 2. back up the PRODUCTION database -- no backup, no deployment
+# 3. pick the idle colour (blue/green) and clear whatever is left there
+# 4. test database = fresh copy of production, migrations applied to it
+# 5. start the new version in the idle colour against the TEST database
+# 6. route https://pre.<domain> to it, so test-green can test it
+# Production is not touched. Next: test-green, then switch.yml.
+- name: Deploy the new version to the idle colour
+  hosts: all
+  become: true
+  vars_files: [vars.yml]
+  vars:
+    image_tag: "{{ lookup('env', 'CI_COMMIT_SHORT_SHA') }}"   # -e image_tag=... wins
+    admin_username: "{{ lookup('env', 'ADMIN_USERNAME') }}"
+    admin_password: "{{ lookup('env', 'ADMIN_PASSWORD') }}"
+    admin_session_secret: "{{ lookup('env', 'SESSION_SECRET') }}"
+  tasks:
+    - name: Converge infrastructure
+      ansible.builtin.import_tasks: tasks/infra.yml
+      vars:
+        skip_certs: true
+
+    # --- one-off: the single-colour stack from exercise 3 -----------------------
+    - name: Look for the old single-colour stack (exercise 3 layout)
+      ansible.builtin.stat:
+        path: "{{ app_dir }}/docker-compose.yml"
+      register: legacy
+
+    - name: Stop the old stack (its database volume is kept, nothing is deleted)
+      ansible.builtin.command:
+        cmd: docker compose -f docker-compose.yml down --remove-orphans
+        chdir: "{{ app_dir }}"
+      when: legacy.stat.exists
+      changed_when: true
+
+    - name: Retire the old compose file
+      ansible.builtin.command:
+        cmd: mv docker-compose.yml docker-compose.yml.ex3-retired
+        chdir: "{{ app_dir }}"
+      when: legacy.stat.exists
+      changed_when: true
+
+    # --- backup + colour ------------------------------------------------------------
+    - name: Back up the production database
+      ansible.builtin.command: /usr/local/bin/devops-db-backup "pre-deploy-{{ image_tag }}"
+      register: backup
+      changed_when: true
+
+    - name: Backup file
+      ansible.builtin.debug:
+        msg: "{{ backup.stdout }}"
+
+    - name: Pick the idle colour and remove leftovers there
+      ansible.builtin.command: /usr/local/bin/devops-bg prepare
+      register: prepare
+      changed_when: true
+
+    - name: Remember the colour
+      ansible.builtin.set_fact:
+        color: "{{ prepare.stdout | trim }}"
+
+    - name: Deploying
+      ansible.builtin.debug:
+        msg: "Version {{ image_tag }} -> {{ color }} (production keeps running unchanged)"
+
+    # --- test database ------------------------------------------------------------
+    - name: Copy database migrations
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../blocklist-service/migrations/"
+        dest: "{{ app_dir }}/migrations/"
+        mode: "0644"
+
+    - name: Recreate the test database as a copy of production
+      ansible.builtin.command: /usr/local/bin/devops-db-reset-test --from-prod
+      changed_when: true
+
+    - name: Apply migrations to the test database
+      ansible.builtin.command: /usr/local/bin/devops-db-migrate "{{ test_db }}" "{{ app_dir }}/migrations"
+      register: migrate_test
+      changed_when: "'applying' in migrate_test.stderr"
+
+    - name: Migration log (test)
+      ansible.builtin.debug:
+        msg: "{{ migrate_test.stderr_lines }}"
+
+    # --- start the new version ----------------------------------------------------
+    - name: "Start the new version against the test database: app-{{ color }}"
+      block:
+        - name: Log in to the GitLab container registry
+          ansible.builtin.command:
+            cmd: docker login -u "{{ registry_user }}" --password-stdin "{{ registry }}"
+            stdin: "{{ registry_token }}"
+          no_log: true
+          changed_when: false
+
+        - name: Start the new version
+          ansible.builtin.include_tasks: tasks/app-colour.yml
+          vars:
+            db_name: "{{ test_db }}"
+            db_user: "{{ test_db_user }}"
+            db_password: "{{ test_db_password }}"
+            pull: true
+      always:
+        - name: Log out of the registry
+          ansible.builtin.command: docker logout "{{ registry }}"
+          changed_when: false
+          failed_when: false
+
+    - name: "Route pre. to the new colour: {{ color }}"
+      ansible.builtin.command: /usr/local/bin/devops-bg stage "{{ color }}"
+      changed_when: true
+
+    - name: Smoke test through the gateway
+      ansible.builtin.include_tasks: tasks/check-url.yml
+      vars:
+        check_host: "pre.{{ domain_base }}"
+        check_path: /health

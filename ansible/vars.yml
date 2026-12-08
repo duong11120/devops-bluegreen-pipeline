@@ -1,0 +1,36 @@
+# Shared variables for the playbooks. Everything secret comes from masked GitLab
+# CI/CD variables (read from the job environment), never from the repository.
+app_dir: /opt/devops-app            # per-colour compose files: {{ app_dir }}/<colour>/
+infra_src: /opt/devops/infra-src    # staging copy of ../infra (bootstrap installs it)
+devops_root: /srv/devops
+
+registry: "{{ lookup('env', 'CI_REGISTRY') }}"
+registry_image: "{{ lookup('env', 'CI_REGISTRY_IMAGE') }}"
+registry_user: "{{ lookup('env', 'CI_REGISTRY_USER') }}"
+registry_token: "{{ lookup('env', 'CI_JOB_TOKEN') }}"
+
+domain_base: "{{ lookup('env', 'DOMAIN_BASE') }}"          # e.g. xyz.treok.eu
+le_email: "{{ lookup('env', 'LE_EMAIL') }}"
+le_staging: "{{ lookup('env', 'LE_STAGING') | default('0', true) }}"
+
+pg_superuser_password: "{{ lookup('env', 'PG_SUPERUSER_PASSWORD') }}"
+prod_db: blocklist
+prod_db_user: block_prod
+prod_db_password: "{{ lookup('env', 'BLOCK_DB_PASSWORD') }}"
+test_db: blocklist_test
+test_db_user: block_test
+test_db_password: "{{ lookup('env', 'BLOCK_TEST_DB_PASSWORD') }}"
+
+admin_username: "{{ lookup('env', 'ADMIN_USERNAME') }}"
+admin_password_hash: "{{ lookup('env', 'ADMIN_PASSWORD_HASH') }}"    # argon2 hash
+admin_session_secret: "{{ lookup('env', 'ADMIN_SESSION_SECRET') }}"  # SAME for both colours
+block_api_key: "{{ lookup('env', 'BLOCK_API_KEY') }}"
+
+# Ports inside the containers (defaults in the services' code)
+log_port: 5000
+blocklist_port: 5001
+api_port: 3001
+admin_port: 8199
+
+# The admin panel is deployed once its code is in the branch being deployed.
+admin_enabled: "{{ (playbook_dir ~ '/../admin-service/Dockerfile') is exists }}"

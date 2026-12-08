@@ -1,0 +1,23 @@
+# Manual / emergency ROLLBACK (same as the admin panel button):
+#   ansible-playbook -i "$VM_HOST," -u "$VM_USER" ansible/rollback.yml
+# The previous version (standby) becomes production again and the containers of
+# the current version are deleted.
+- name: Roll back to the previous version
+  hosts: all
+  become: true
+  vars_files: [vars.yml]
+  tasks:
+    - name: Roll back
+      ansible.builtin.command: /usr/local/bin/devops-bg rollback
+      register: result
+      changed_when: true
+
+    - name: New routing
+      ansible.builtin.debug:
+        msg: "{{ result.stdout }}"
+
+    - name: Smoke test production
+      ansible.builtin.include_tasks: tasks/check-url.yml
+      vars:
+        check_host: "prod.{{ domain_base }}"
+        check_path: /health

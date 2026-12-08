@@ -1,0 +1,88 @@
+# switch stage (after test-green passed):
+#   ansible-playbook -i "$VM_HOST," -u "$VM_USER" ansible/switch.yml
+#
+# 1. back up the production database again (last state before the migration)
+# 2. apply the migrations to the PRODUCTION database (expand-only!)
+# 3. point the new colour's blocklist-service at the production database
+# 4. smoke test pre., then make the new colour production
+# The previous version stays running as standby: ROLLBACK / DISCARD OLD in the
+# admin panel (or rollback.yml / discard.yml) decide what happens to it.
+- name: Switch production to the new version
+  hosts: all
+  become: true
+  vars_files: [vars.yml]
+  tasks:
+    - name: Read the routing state
+      ansible.builtin.command: /usr/local/bin/devops-bg status
+      register: status
+      changed_when: false
+
+    - name: Parse it
+      ansible.builtin.set_fact:
+        state: "{{ status.stdout | from_json }}"
+
+    - name: There must be a staged version
+      ansible.builtin.assert:
+        that: state.standby != 'none'
+        fail_msg: "Nothing staged on pre. -- run deploy.yml first."
+        quiet: true
+
+    - name: Remember the colour
+      ansible.builtin.set_fact:
+        color: "{{ state.standby }}"
+
+    - name: Read the version of the staged colour
+      ansible.builtin.slurp:
+        src: "{{ app_dir }}/{{ color }}/image_tag"
+      register: tag_file
+
+    - name: Remember the version
+      ansible.builtin.set_fact:
+        image_tag: "{{ tag_file.content | b64decode | trim }}"
+
+    - name: Back up the production database before migrating it
+      ansible.builtin.command: /usr/local/bin/devops-db-backup "pre-switch-{{ image_tag }}"
+      register: backup
+      changed_when: true
+
+    - name: Backup file
+      ansible.builtin.debug:
+        msg: "{{ backup.stdout }}"
+
+    - name: Apply migrations to the production database
+      ansible.builtin.command: /usr/local/bin/devops-db-migrate "{{ prod_db }}" "{{ app_dir }}/migrations"
+      register: migrate_prod
+      changed_when: "'applying' in migrate_prod.stderr"
+
+    - name: Migration log (production)
+      ansible.builtin.debug:
+        msg: "{{ migrate_prod.stderr_lines }}"
+
+    - name: Point the staged colour at the production database
+      ansible.builtin.include_tasks: tasks/app-colour.yml
+      vars:
+        db_name: "{{ prod_db }}"
+        db_user: "{{ prod_db_user }}"
+        db_password: "{{ prod_db_password }}"
+        pull: false
+
+    - name: Smoke test the new version on the production database
+      ansible.builtin.include_tasks: tasks/check-url.yml
+      vars:
+        check_host: "pre.{{ domain_base }}"
+        check_path: /health
+
+    - name: Make the staged colour the production version
+      ansible.builtin.command: /usr/local/bin/devops-bg switch
+      register: switched
+      changed_when: true
+
+    - name: New routing
+      ansible.builtin.debug:
+        msg: "{{ switched.stdout }}"
+
+    - name: Smoke test production
+      ansible.builtin.include_tasks: tasks/check-url.yml
+      vars:
+        check_host: "prod.{{ domain_base }}"
+        check_path: /health

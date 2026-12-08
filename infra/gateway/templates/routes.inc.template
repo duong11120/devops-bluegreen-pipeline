@@ -1,0 +1,30 @@
+# Rendered into /etc/nginx/conf.d/routes.inc (NOT auto-included: only *.conf is).
+# Shared by prod. and pre.; the including server{} sets $color to blue|green.
+#
+# Matches the project architecture: the gateway talks only to the admin panel
+# and the api-service; log-service and blocklist-service sit behind them.
+# Each colour's containers are reachable on the "edge" docker network as
+#   <colour>-admin-service  and  <colour>-api-service
+
+# Admin panel. The /admin prefix is stripped (/admin/login -> /login), cookies
+# it sets are scoped to /admin, and its redirects to "/x" become "/admin/x".
+location = /admin {
+    rewrite ^ / break;
+    proxy_pass http://$color-admin-service:${ADMIN_PORT};
+    proxy_cookie_path / /admin;
+    proxy_redirect    / /admin/;
+    include /etc/nginx/snippets/proxy.conf;
+}
+location /admin/ {
+    rewrite ^/admin/(.*)$ /$1 break;
+    proxy_pass http://$color-admin-service:${ADMIN_PORT};
+    proxy_cookie_path / /admin;
+    proxy_redirect    / /admin/;
+    include /etc/nginx/snippets/proxy.conf;
+}
+
+# Everything else -> api-service (blocking, version history via log-service).
+location / {
+    proxy_pass http://$color-api-service:${API_PORT};
+    include /etc/nginx/snippets/proxy.conf;
+}

@@ -1,0 +1,20 @@
+# Request https://<host><path> through the gateway on this server (not via
+# public DNS, so it also works where the VM cannot reach its own public IP).
+# Inputs: check_host, check_path
+- name: "Check through the gateway: {{ 'https://' ~ check_host ~ check_path }}"
+  ansible.builtin.command:  # noqa: command-instead-of-module -- curl --resolve is the point
+    cmd: >-
+      curl -fsS -D - -o /dev/null --max-time 10 --insecure
+      --resolve {{ check_host }}:443:127.0.0.1
+      https://{{ check_host }}{{ check_path }}
+  register: url_check
+  retries: 10
+  delay: 3
+  until: url_check.rc == 0
+  changed_when: false
+
+- name: "Result: {{ check_host ~ check_path }}"
+  ansible.builtin.debug:
+    msg: >-
+      {{ url_check.stdout_lines | first }} --
+      {{ url_check.stdout_lines | select('match', '(?i)^x-deployment-color') | first | default('no colour header') }}

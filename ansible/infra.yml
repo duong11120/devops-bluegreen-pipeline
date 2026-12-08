@@ -1,0 +1,23 @@
+# Full infrastructure setup INCLUDING the Let's Encrypt certificate. Run once
+# after DNS for prod./pre.<domain> points to the VM (and again to change infra
+# settings). deploy.yml runs the same steps on every deployment, minus certs.
+#   ansible-playbook -i "$VM_HOST," -u "$VM_USER" ansible/infra.yml
+# First try with LE_STAGING=1 (Let's Encrypt rate limits), then LE_STAGING=0.
+- name: Set up the server infrastructure
+  hosts: all
+  become: true
+  vars_files: [vars.yml]
+  tasks:
+    - name: Converge infrastructure and certificates
+      ansible.builtin.import_tasks: tasks/infra.yml
+      vars:
+        skip_certs: false
+
+    - name: Routing state
+      ansible.builtin.command: /usr/local/bin/devops-bg status
+      register: status
+      changed_when: false
+
+    - name: Show it
+      ansible.builtin.debug:
+        msg: "{{ status.stdout }}"

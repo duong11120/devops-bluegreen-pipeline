@@ -1,0 +1,149 @@
+services:
+  db:
+    container_name: db
+    image: postgres:16
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: blocklist
+    volumes:
+      - db-data:/var/lib/postgresql/data
+      - ./blocklist-service/init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - network2
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  blocklist-db-migrate:
+    image: postgres:16
+    environment:
+      PGPASSWORD: postgres
+    volumes:
+      - ./blocklist-service/migrations:/migrations:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - network2
+    command:
+      - sh
+      - -c
+      - |
+        set -e
+        for migration in /migrations/[0-9]*.sql; do
+          psql -h db -U postgres -d blocklist -v ON_ERROR_STOP=1 -f "$$migration"
+        done
+
+  log-service:
+    container_name: log-service
+    build: ./log-service
+    volumes:
+      - log-data:/data
+    networks:
+      - network1
+
+  blocklist-service:
+    container_name: blocklist-service
+    build: ./blocklist-service
+    environment:
+      DB_HOST: db
+      DB_NAME: blocklist
+      DB_USER: postgres
+      DB_PASSWORD: postgres
+      BLOCK_API_KEY: ${BLOCK_API_KEY:?Set BLOCK_API_KEY}
+    depends_on:
+      db:
+        condition: service_healthy
+      blocklist-db-migrate:
+        condition: service_completed_successfully
+    networks:
+      - network1
+      - network2
+  
+  api-service:
+    container_name: api-service
+    build: ./api-service
+    environment:
+      BLOCK_API_KEY: ${BLOCK_API_KEY:?Set BLOCK_API_KEY}
+      LOG_SERVICE_URL: http://log-service:5000
+      BLOCKLIST_SERVICE_URL: http://blocklist-service:5001
+    ports:
+      - "8199:3001"
+    depends_on:
+      - log-service
+      - blocklist-service
+    networks:
+      - network1
+
+  admin-service:
+    container_name: admin-service
+    build: ./admin-service
+    environment:
+      PORT: 8084
+      USERNAME: ${ADMIN_USERNAME:?Set ADMIN_USERNAME}
+      PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD}
+      SESSION_SECRET: ${SESSION_SECRET:?Set SESSION_SECRET}
+      BLOCK_API_KEY: ${BLOCK_API_KEY:?Set BLOCK_API_KEY}
+      BLOCKLIST_SERVICE_URL: http://blocklist-service:5001
+      PROMETHEUS_URL: http://prometheus:9090
+    ports:
+      - "8084:8084"
+    networks:
+      - network1
+      - network3
+
+  prometheus:
+    container_name: prometheus
+    image: prom/prometheus:v3.10.0
+    restart: unless-stopped
+    volumes:
+      - ./infra/prometheus.yml:/etc/prometheus/prometheus.yml
+      - prometheus_data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+    depends_on:
+      - cadvisor
+    networks:
+      - network3
+      - network4
+
+  cadvisor:
+    container_name: cadvisor
+    image: ghcr.io/google/cadvisor:0.56.1
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker/:/var/lib/docker:ro
+      - /dev/disk/:/dev/disk:ro
+    deploy:
+      resources:
+        limits:
+          memory: 256M
+          cpus: "0.5"
+    networks:
+      - network4
+
+networks:
+  network1:
+  network2:
+  network3:
+    internal: true
+  network4:
+    internal: true
+
+volumes:
+  db-data:
+  log-data:
+  prometheus_data:
+
+  

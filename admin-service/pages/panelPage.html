@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <title> Admin Panel </title>
+</head>
+
+<body>
+    <h1>Admin Panel</h1>
+    <button id="logout" type="button">Logout</button><br>
+    <button id="rollback" type="button">Rollback</button>
+    <label id="rollText"></label><br>
+    <button id="discardold" type="button">Discard Old</button>
+    <label id="discardText"></label><br>
+    <button id="resetDatabase" type="button">Reset database</button>
+    <label id="resetText"></label><br>
+    <label>IP</label>
+    <input id="ip">
+    <select id="listType">
+      <option value="whitelist">Whitelist</option>
+      <option value="blocklist">Blocklist</option>
+    </select>
+    <button id="submitIP">Submit IP</button>
+    <label id="submitStatus"></label><br>
+    <a href="https://prod.group149.treok.eu">Log Service</a><br>
+    <b>Container Status</b><br>
+    <label id="statusText"></label><br>
+    <ul id="statusList"></ul>
+    <b>Blocklist</b><br>
+    <label id="blocklistText"></label><br>
+    <b>Whitelist</b><br>
+    <label id="whitelistText"></label><br>
+    <script src="/admin/app.js" defer></script>
+</body>

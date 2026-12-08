@@ -1,0 +1,17 @@
+# DISCARD the standby version (same as the admin panel's DISCARD OLD button).
+# Also the clean-up after a failed deploy-green / test-green: the version that
+# failed is on standby, so this deletes it and pre. returns 500 again.
+#   ansible-playbook -i "$VM_HOST," -u "$VM_USER" ansible/discard.yml
+- name: Discard the standby version
+  hosts: all
+  become: true
+  vars_files: [vars.yml]
+  tasks:
+    - name: Discard
+      ansible.builtin.command: /usr/local/bin/devops-bg discard
+      register: result
+      changed_when: "'\"remove\":\"none\"' not in result.stdout"
+
+    - name: New routing
+      ansible.builtin.debug:
+        msg: "{{ result.stdout }}"

@@ -1,0 +1,157 @@
+# Final project pipeline (based on the working exercise 3 setup: Podman + course runner + Ansible)
+# Branch pushes: build -> test -> scan
+
+
+include:
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+  - template: Security/SAST-IaC.gitlab-ci.yml
+
+default:
+  tags: [SE140-2026]
+
+stages:
+  - build
+  - test
+  - scan
+  - deliver
+  - deploy-green
+  - test-green
+  - switch
+
+variables:
+  IMAGE_TAG: $CI_COMMIT_SHORT_SHA
+
+
+.services:
+  parallel:
+    matrix:
+      - SERVICE: log-service
+        PORT: "8081"
+      - SERVICE: blocklist-service
+        PORT: "8082"
+      - SERVICE: api-service
+        PORT: "8083"
+      - SERVICE: admin-service
+        PORT: "8084"
+
+.podman:
+  image: quay.io/podman/stable
+  before_script:
+    - podman login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+
+# ---------- BUILD: unit tests run inside the Dockerfile (multi-stage)
+build:
+  extends: [.podman, .services]
+  stage: build
+  script:
+    - podman build --network host
+        --label "org.opencontainers.image.version=$IMAGE_TAG"
+        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA"
+        --label "org.opencontainers.image.created=$CI_PIPELINE_CREATED_AT"
+        -t "$CI_REGISTRY_IMAGE/$SERVICE:$IMAGE_TAG" -f "$SERVICE/Dockerfile" "$SERVICE"
+    - podman push "$CI_REGISTRY_IMAGE/$SERVICE:$IMAGE_TAG"
+
+# ---------- TEST: smoke test
+smoke-test:
+  extends: [.podman, .services]
+  stage: test
+  services:
+    - name: "$CI_REGISTRY_IMAGE/$SERVICE:$IMAGE_TAG"
+      alias: app-under-test
+  variables:
+    SESSION_SECRET: "smoke-test-only"
+  script:
+    - for i in $(seq 1 20); do curl -fs "http://app-under-test:$PORT/health" && exit 0; sleep 2; done
+    - exit 1
+
+# ---------- SCAN: GitLab templates (vulnerabilities in code, secrets, IaC). Moved into the scan stage.
+# If the pipeline complains that one of these jobs does not exist, delete that block.
+semgrep-sast:
+  stage: scan
+secret_detection:
+  stage: scan
+kics-iac-sast:
+  stage: scan
+
+# ---------- DELIVER: only on main, add "latest" tag on top of the commit tag
+deliver:
+  extends: [.podman, .services]
+  stage: deliver
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+  script:
+    - podman pull "$CI_REGISTRY_IMAGE/$SERVICE:$IMAGE_TAG"
+    - podman tag "$CI_REGISTRY_IMAGE/$SERVICE:$IMAGE_TAG" "$CI_REGISTRY_IMAGE/$SERVICE:latest"
+    - podman push "$CI_REGISTRY_IMAGE/$SERVICE:latest"
+
+# ---------- DEPLOY / SWITCH via Ansible (playbooks written by A in ansible/)
+# CI/CD variables (masked, protected): DEPLOY_SSH_KEY (base64), VM_HOST, VM_USER, PRE_HOST
+.ansible_job:
+  image: registry.course-gitlab.tuni.fi/comp-se-140-2026-2027/ansible-base:latest
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VM_HOST && $DEPLOY_ENABLED == "true"
+  before_script:
+    - mkdir -p ~/.ssh
+    - echo "$DEPLOY_SSH_KEY" | base64 -d | tr -d '\r' > ~/.ssh/id_ed25519
+    - chmod 600 ~/.ssh/id_ed25519
+    - printf 'Host *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n' > ~/.ssh/config
+
+# deploy.yml: backup prod DB, pull images with IMAGE_TAG, start the IDLE color, run DB migration
+deploy-green:
+  extends: .ansible_job
+  stage: deploy-green
+  script:
+    - ansible-playbook -i "$VM_HOST," -u "$VM_USER" --private-key ~/.ssh/id_ed25519 ansible/deploy.yml -e "image_tag=$IMAGE_TAG"
+
+# pre.<team>.treok.eu always points at the idle new color before the switch
+test-green:
+  stage: test-green
+  image: quay.io/podman/stable
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VM_HOST && $DEPLOY_ENABLED == "true"
+  script:
+    - curl -fsS "https://$PRE_HOST/health" > /dev/null
+    - curl -fsS "https://$PRE_HOST/admin" > /dev/null
+
+# switch.yml: point prod upstream to the new color, keep old one as standby
+switch:
+  extends: .ansible_job
+  stage: switch
+  environment:
+    name: production
+    url: https://prod.group149.treok.eu
+  script:
+    - ansible-playbook -i "$VM_HOST," -u "$VM_USER" --private-key ~/.ssh/id_ed25519 ansible/switch.yml
+
+discard-failed-green:
+  extends: .ansible_job
+  stage: switch
+  needs: [deploy-green, test-green]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VM_HOST && $DEPLOY_ENABLED == "true"
+      when: on_failure
+  script:
+    - ansible-playbook -i "$VM_HOST," -u "$VM_USER" --private-key ~/.ssh/id_ed25519 ansible/discard.yml
+
+vm-ssh-check:
+  extends: .ansible_job
+  stage: deploy-green
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+  script:
+    - ssh -i ~/.ssh/id_ed25519 "$VM_USER@86.50.228.145" 'hostname && uptime'
+
+# Run once (and whenever infra settings change): Postgres, gateway, cAdvisor + Let's Encrypt certificate
+infra-setup:
+  extends: .ansible_job
+  stage: deploy-green
+  needs: []
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $VM_HOST
+      when: manual
+      allow_failure: true
+  script:
+    - ansible-playbook -i "$VM_HOST," -u "$VM_USER" --private-key ~/.ssh/id_ed25519 ansible/infra.yml

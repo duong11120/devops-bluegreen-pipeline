@@ -1,0 +1,52 @@
+# Converge the server infrastructure (infra/bootstrap.sh): Docker, networks,
+# external Postgres, cAdvisor, Prometheus, Nginx gateway, cron jobs -- and, unless
+# skip_certs is true, the Let's Encrypt certificate. Idempotent.
+- name: Check that the required CI/CD variables are set
+  ansible.builtin.assert:
+    that:
+      - domain_base | length > 0
+      - pg_superuser_password | length > 0
+      - prod_db_password | length > 0
+      - test_db_password | length > 0
+    fail_msg: >-
+      Set the masked CI/CD variables DOMAIN_BASE, PG_SUPERUSER_PASSWORD,
+      BLOCK_DB_PASSWORD and BLOCK_TEST_DB_PASSWORD (and LE_EMAIL for certificates).
+    quiet: true
+
+- name: Remove the previous staging copy of the infra scripts
+  ansible.builtin.file:
+    path: "{{ infra_src }}"
+    state: absent
+
+- name: Copy the infra scripts to the server
+  ansible.builtin.copy:
+    src: "{{ playbook_dir }}/../infra/"
+    dest: "{{ infra_src }}/"
+    mode: preserve
+
+- name: Create the data directory
+  ansible.builtin.file:
+    path: "{{ devops_root }}"
+    state: directory
+    mode: "0755"
+
+- name: Write infra.env (settings + secrets, mode 600)
+  ansible.builtin.template:
+    src: infra.env.j2
+    dest: "{{ devops_root }}/infra.env"
+    mode: "0600"
+  no_log: true
+
+- name: Run bootstrap.sh
+  ansible.builtin.command:
+    cmd: "bash {{ infra_src }}/bootstrap.sh {{ '--skip-certs' if (skip_certs | default(true) | bool) else '' }}"
+  environment:
+    # one-off switches, e.g. LE_FORCE=1 when moving from a staging certificate
+    LE_FORCE: "{{ lookup('env', 'LE_FORCE') }}"
+    PG_UPGRADE: "{{ lookup('env', 'PG_UPGRADE') }}"
+  register: bootstrap
+  changed_when: false
+
+- name: Bootstrap log
+  ansible.builtin.debug:
+    msg: "{{ bootstrap.stderr_lines }}"

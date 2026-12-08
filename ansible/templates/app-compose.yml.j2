@@ -1,0 +1,110 @@
+{#- One colour of the application. Rendered by ansible/tasks/app-colour.yml to
+    {{ app_dir }}/<colour>/compose.yml and started as compose project app-<colour>.
+    Contract with the gateway (infra/README.md):
+      * only api-service and admin-service join "edge", with alias <colour>-<service>
+      * no published ports -- the gateway is the only entry point
+      * Postgres is external: host "postgres" on network "db"
+    Env values go through esc(): "$" doubled (compose interpolation) and JSON-quoted. -#}
+{%- macro esc(v) -%}{{ (v | string | replace('$', '$$')) | to_json }}{%- endmacro -%}
+# Managed by Ansible -- do not edit on the server.
+name: app-{{ color }}
+
+x-app: &app
+  restart: unless-stopped
+  labels:
+    devops.color: "{{ color }}"
+    devops.version: "{{ image_tag }}"
+    devops.db: "{{ db_name }}"
+
+services:
+  log-service:
+    <<: *app
+    image: {{ registry_image }}/log-service:{{ image_tag }}
+    environment:
+      PORT: "{{ log_port }}"
+    volumes:
+      - log-data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ log_port }}/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  blocklist-service:
+    <<: *app
+    image: {{ registry_image }}/blocklist-service:{{ image_tag }}
+    environment:
+      PORT: "{{ blocklist_port }}"
+      DB_HOST: postgres
+      DB_NAME: {{ esc(db_name) }}
+      DB_USER: {{ esc(db_user) }}
+      DB_PASSWORD: {{ esc(db_password) }}
+      BLOCK_API_KEY: {{ esc(block_api_key) }}
+    networks: [default, db]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ blocklist_port }}/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  api-service:
+    <<: *app
+    image: {{ registry_image }}/api-service:{{ image_tag }}
+    environment:
+      PORT: "{{ api_port }}"
+      LOG_SERVICE_URL: http://log-service:{{ log_port }}
+      BLOCKLIST_SERVICE_URL: http://blocklist-service:{{ blocklist_port }}
+      BLOCK_API_KEY: {{ esc(block_api_key) }}
+    depends_on:
+      log-service: { condition: service_healthy }
+      blocklist-service: { condition: service_healthy }
+    networks:
+      default: {}
+      edge:
+        aliases: ["{{ color }}-api-service"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:{{ api_port }}/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+{% if admin_enabled | bool %}
+
+  admin-service:
+    <<: *app
+    image: {{ registry_image }}/admin-service:{{ image_tag }}
+    environment:
+      PORT: "{{ admin_port }}"
+      NODE_ENV: production
+      USERNAME: {{ esc(admin_username) }}
+      PASSWORD: {{ esc(admin_password_hash) }}
+      SESSION_SECRET: {{ esc(admin_session_secret) }}
+      BLOCK_API_KEY: {{ esc(block_api_key) }}
+      DEPLOYMENT_COLOR: "{{ color }}"
+      LOG_SERVICE_URL: http://log-service:{{ log_port }}
+      BLOCKLIST_SERVICE_URL: http://blocklist-service:{{ blocklist_port }}
+      PROMETHEUS_URL: http://prometheus:9090
+      CADVISOR_URL: http://cadvisor:8080
+      GATEWAY_CONTAINER: gateway
+    # ROLLBACK / DISCARD OLD / container status go through the Docker API.
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    group_add: ["{{ docker_gid }}"]
+    networks:
+      default: {}
+      edge:
+        aliases: ["{{ color }}-admin-service"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('net').connect({{ admin_port }}, '127.0.0.1').on('connect', () => process.exit(0)).on('error', () => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+{% endif %}
+
+networks:
+  edge:
+    external: true
+  db:
+    external: true
+
+volumes:
+  log-data:
